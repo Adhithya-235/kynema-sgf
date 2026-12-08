@@ -4,6 +4,7 @@
 #include "src/core/Physics.H"
 #include "src/core/Field.H"
 #include "src/CFDSim.H"
+#include "AMReX_GpuContainers.H"
 
 namespace kynema_sgf::terraindrag {
 
@@ -46,7 +47,22 @@ public:
         return m_wave_negative_elevation_name;
     }
 
+    //! Terrain height h_i of every x-column of level lev (device), indexed by
+    //! i - Domain().smallEnd(0); identical on every rank
+    [[nodiscard]] const amrex::Gpu::DeviceVector<amrex::Real>&
+    terrain_column_height(int lev) const;
+
+    //! Host copy of terrain_column_height
+    [[nodiscard]] const amrex::Vector<amrex::Real>&
+    terrain_column_height_host(int lev) const;
+
+    //! Post-processing directory (created if needed), for terrain diagnostics
+    //! written by source terms, which only hold a const CFDSim
+    [[nodiscard]] std::string post_processing_directory() const;
+
 private:
+    void check_column_level(int lev) const;
+
     CFDSim& m_sim;
     const FieldRepo& m_repo;
     const amrex::AmrCore& m_mesh;
@@ -61,6 +77,28 @@ private:
 
     //! Roughness file
     std::string m_roughness_file{"terrain.roughness"};
+
+    //! Terrain file samples from the last read
+    amrex::Vector<amrex::Real> m_xterrain;
+    amrex::Vector<amrex::Real> m_yterrain;
+    amrex::Vector<amrex::Real> m_zterrain;
+
+    //! Per-level terrain column heights h_i (device and host copies)
+    amrex::Vector<amrex::Gpu::DeviceVector<amrex::Real>> m_column_height;
+    amrex::Vector<amrex::Vector<amrex::Real>> m_column_height_host;
+
+    //! Source term that needs the step-A1 check after every column build
+    //! (empty: no check)
+    std::string m_column_check_caller;
+
+    //! Optional step-A8 mirror flags output (terrain_mirror_flags)
+    IntField* m_mirror_flags{nullptr};
+
+    //! TerrainTSSForcing is listed: run its static geometry checks (A4, A7,
+    //! B5a) after every column build and, optionally, fill its diagnostics
+    bool m_tss_requested{false};
+    bool m_tss_diagnostics{false};
+    amrex::Real m_tss_sampling_distance{0.0_rt};
 
     //! Roughness fields
     amrex::Real m_uniform_z0{0.1_rt};

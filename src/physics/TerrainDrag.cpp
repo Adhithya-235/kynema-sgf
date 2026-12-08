@@ -1,4 +1,6 @@
 #include "src/physics/TerrainDrag.H"
+#include "src/physics/TerrainColumn.H"
+#include "src/physics/TerrainTSSGeometry.H"
 #include "src/CFDSim.H"
 #include "AMReX_iMultiFab.H"
 #include "AMReX_MultiFabUtil.H"
@@ -73,6 +75,57 @@ TerrainDrag::TerrainDrag(CFDSim& sim)
     pp.query("horizontal_slope_end", m_horizontal_slope_end);
     pp.query("vertical_slope", m_vertical_slope);
     pp.query("vertical_full", m_vertical_full);
+
+    m_column_height.resize(m_mesh.maxLevel() + 1);
+    m_column_height_host.resize(m_mesh.maxLevel() + 1);
+
+    // Consumers of the column array: run the step-A1 check after every
+    // column build, and optionally output the step-A8 mirror flags, the
+    // TerrainMirrorForcing targets and the TerrainTSSForcing diagnostics.
+    // These fields are declared here because plot variables are resolved
+    // before the source terms are constructed.
+    const bool mirror_requested =
+        icns_source_term_requested("TerrainMirrorForcing");
+    m_tss_requested = icns_source_term_requested("TerrainTSSForcing");
+    if (mirror_requested) {
+        m_column_check_caller = "TerrainMirrorForcing";
+    }
+    if (m_tss_requested) {
+        m_column_check_caller += m_column_check_caller.empty()
+                                     ? "TerrainTSSForcing"
+                                     : "/TerrainTSSForcing";
+        m_tss_sampling_distance = read_tss_sampling_distance();
+        amrex::ParmParse pp_tss("TerrainTSSForcing");
+        pp_tss.query("output_diagnostics", m_tss_diagnostics);
+        if (m_tss_diagnostics) {
+            declare_tss_fields(m_sim);
+        }
+    }
+    if (mirror_requested) {
+        bool output_flags = false;
+        amrex::ParmParse pp_mirror("TerrainMirrorForcing");
+        pp_mirror.query("output_mirror_flags", output_flags);
+        if (output_flags) {
+            m_mirror_flags =
+                &sim.repo().declare_int_field("terrain_mirror_flags", 1, 0, 1);
+            m_mirror_flags->setVal(0);
+            m_sim.io_manager().register_output_int_var("terrain_mirror_flags");
+        }
+        bool output_targets = false;
+        pp_mirror.query("output_mirror_targets", output_targets);
+        if (output_targets) {
+            // Filled by TerrainMirrorForcing each time it is evaluated
+            auto& target = sim.repo().declare_field(
+                "terrain_mirror_target", AMREX_SPACEDIM, 0, 1);
+            target.setVal(0.0_rt);
+            m_sim.io_manager().register_output_var("terrain_mirror_target");
+        }
+    }
+}
+
+std::string TerrainDrag::post_processing_directory() const
+{
+    return m_sim.io_manager().post_processing_directory();
 }
 
 void TerrainDrag::initialize_fields(int level, const amrex::Geometry& geom)
@@ -186,6 +239,50 @@ void TerrainDrag::initialize_fields(int level, const amrex::Geometry& geom)
             }
         });
     amrex::Gpu::streamSynchronize();
+
+    // Terrain height of every x-column of the level domain (step A1), with the
+    // same device call and x position as terrain_height, at the first y-row
+    {
+        const auto& domain = geom.Domain();
+        const int nx = domain.length(0);
+        const int ilo = domain.smallEnd(0);
+        const amrex::Real y0 =
+            prob_lo[1] + ((domain.smallEnd(1) + 0.5_rt) * dx[1]);
+        auto& column = m_column_height[level];
+        column.resize(nx);
+        auto* column_ptr = column.data();
+        amrex::ParallelFor(nx, [=] AMREX_GPU_DEVICE(int n) {
+            const amrex::Real x = prob_lo[0] + (((ilo + n) + 0.5_rt) * dx[0]);
+            column_ptr[n] = interp::bilinear(
+                xterrain_ptr, xterrain_ptr + xterrain_size, yterrain_ptr,
+                yterrain_ptr + yterrain_size, zterrain_ptr, x, y0);
+        });
+        auto& column_host = m_column_height_host[level];
+        column_host.resize(nx);
+        amrex::Gpu::copy(
+            amrex::Gpu::deviceToHost, column.begin(), column.end(),
+            column_host.begin());
+        amrex::Gpu::streamSynchronize();
+    }
+    m_xterrain = std::move(xterrain);
+    m_yterrain = std::move(yterrain);
+    m_zterrain = std::move(zterrain);
+
+    if (!m_column_check_caller.empty()) {
+        check_terrain_column(m_repo, *this, level, m_column_check_caller);
+        if (m_mirror_flags != nullptr) {
+            fill_mirror_flags(*this, geom, level, *m_mirror_flags);
+        }
+    }
+    if (m_tss_requested) {
+        check_tss_geometry(
+            *this, geom, level, m_tss_sampling_distance,
+            m_mesh.boxArray(level));
+        if (m_tss_diagnostics) {
+            fill_tss_geometry(
+                *this, geom, level, m_tss_sampling_distance, m_repo);
+        }
+    }
 
     // Lateral East
     const amrex::Real horizontal_tau = m_horizontal_tau;
@@ -369,6 +466,32 @@ void TerrainDrag::convert_waves_to_terrain_fields()
                 }
             });
     }
+}
+
+void TerrainDrag::check_column_level(const int lev) const
+{
+    if ((lev < 0) || (lev >= static_cast<int>(m_column_height.size())) ||
+        m_column_height[lev].empty()) {
+        amrex::Abort(
+            "TerrainDrag::terrain_column_height (step A1): column array for "
+            "level " +
+            std::to_string(lev) +
+            " not built (level out of range, or terrain from OceanWaves)");
+    }
+}
+
+const amrex::Gpu::DeviceVector<amrex::Real>&
+TerrainDrag::terrain_column_height(const int lev) const
+{
+    check_column_level(lev);
+    return m_column_height[lev];
+}
+
+const amrex::Vector<amrex::Real>&
+TerrainDrag::terrain_column_height_host(const int lev) const
+{
+    check_column_level(lev);
+    return m_column_height_host[lev];
 }
 
 } // namespace kynema_sgf::terraindrag

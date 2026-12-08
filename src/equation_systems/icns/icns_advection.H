@@ -13,6 +13,7 @@
 #include "hydro_utils.H"
 
 #include "src/utilities/diagnostics.H"
+#include "src/utilities/TerrainLeakage.H"
 #include "AMReX_REAL.H"
 
 using namespace amrex::literals;
@@ -167,6 +168,8 @@ struct AdvectionOp<ICNS, fvm::Godunov>
         amrex::ParmParse pp_eq("ICNS");
         pp_eq.query(
             "allow_inflow_at_pressure_outflow", m_allow_inflow_on_outflow);
+
+        m_leakage = terraindrag::TerrainLeakage::create_if_enabled(sim);
     }
 
     void preadvect(
@@ -226,8 +229,16 @@ struct AdvectionOp<ICNS, fvm::Godunov>
         // Populate boundaries (valid cells) using velocity BCs
         m_macproj_op.set_inflow_velocity(time);
 
+        if (m_leakage) {
+            (*m_leakage)(dof_field, fstate, "pre");
+        }
+
         // MAC projection
         m_macproj_op(fstate, dt);
+
+        if (m_leakage) {
+            (*m_leakage)(dof_field, fstate, "post");
+        }
 
         // Fill mac velocities (ghost cells) using velocity BCs
         if (fvm::Godunov::nghost_state > 0) {
@@ -467,6 +478,9 @@ struct AdvectionOp<ICNS, fvm::Godunov>
     bool m_allow_inflow_on_outflow{false};
     std::string premac_advection_type{"Godunov"};
     std::string postmac_advection_type{"Godunov"};
+
+    //! T8 terrain leakage diagnostic (nullptr unless enabled)
+    std::unique_ptr<terraindrag::TerrainLeakage> m_leakage;
 };
 
 /** MOL scheme for ICNS
@@ -494,6 +508,7 @@ struct AdvectionOp<ICNS, fvm::MOL>
               variable_density,
               m_mesh_mapping,
               is_anelastic)
+        , m_leakage(terraindrag::TerrainLeakage::create_if_enabled(sim))
     {}
 
     void preadvect(
@@ -522,7 +537,15 @@ struct AdvectionOp<ICNS, fvm::MOL>
                 dof_field.bcrec_device().data());
         }
 
+        if (m_leakage) {
+            (*m_leakage)(dof_field, fstate, "pre");
+        }
+
         m_macproj_op(fstate, dt);
+
+        if (m_leakage) {
+            (*m_leakage)(dof_field, fstate, "post");
+        }
     }
 
     void operator()(const FieldState fstate, const amrex::Real /*unused*/)
@@ -603,6 +626,9 @@ struct AdvectionOp<ICNS, fvm::MOL>
     bool m_mesh_mapping;
 
     MacProjOp m_macproj_op;
+
+    //! T8 terrain leakage diagnostic (nullptr unless enabled)
+    std::unique_ptr<terraindrag::TerrainLeakage> m_leakage;
 };
 
 } // namespace kynema_sgf::pde

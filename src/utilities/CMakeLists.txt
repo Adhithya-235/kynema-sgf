@@ -17,6 +17,8 @@ target_sources(${kynema_sgf_lib_name}
       DerivedQtyDefs.cpp
 
       MultiLevelVector.cpp
+      TerrainLeakage.cpp
+      YLineSums.cpp
    )
 
 add_subdirectory(tagging)
