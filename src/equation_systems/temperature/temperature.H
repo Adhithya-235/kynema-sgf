@@ -44,6 +44,7 @@ struct Temperature : ScalarTransport
     static constexpr bool multiply_rho = true;
     static constexpr bool has_diffusion = true;
     static constexpr bool need_nph_state = true;
+    static constexpr bool allow_terrain_face_mask = true;
 };
 
 /** Effective thermal diffusivity update operator

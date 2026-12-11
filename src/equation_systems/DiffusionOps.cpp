@@ -17,15 +17,25 @@ DiffSolverIface<LinOp>::DiffSolverIface(
     PDEFields& fields,
     const bool has_overset,
     const bool mesh_mapping,
-    const std::string& prefix)
+    const std::string& prefix,
+    const bool allow_terrain_mask)
     : m_pdefields(fields)
     , m_density(fields.repo.get_field("density"))
     , m_options(prefix, m_pdefields.field.name() + "_" + prefix)
     , m_mesh_mapping(mesh_mapping)
 {
-    amrex::ParmParse pp(m_pdefields.field.name() + "_" + prefix);
+    constexpr bool is_tensor_op = std::is_same_v<LinOp, amrex::MLTensorOp>;
+    const std::string pp_name = m_pdefields.field.name() + "_" + prefix;
+    amrex::ParmParse pp(pp_name);
     pp.query("mask_terrain_faces", m_mask_terrain_faces);
     pp.query("masked_face_viscosity", m_masked_face_eta);
+    if (m_mask_terrain_faces && !allow_terrain_mask) {
+        amrex::Print() << "WARNING: " << pp_name
+                       << ".mask_terrain_faces is only supported for velocity "
+                          "and temperature; ignored"
+                       << std::endl;
+        m_mask_terrain_faces = false;
+    }
 
     // >>> VISC-MASK DIAGNOSTICS (begin)
     // Opt-in face-centred outputs for checking terrain-face viscosity masking.
@@ -36,32 +46,34 @@ DiffSolverIface<LinOp>::DiffSolverIface(
         bool output_face_stress = false;
         pp.query("output_face_viscosity", output_face_eta);
         pp.query("output_face_stress", output_face_stress);
-        if constexpr (std::is_same_v<LinOp, amrex::MLTensorOp>) {
-            auto& repo = m_pdefields.repo;
-            const auto& base = m_pdefields.field.name();
-            if (output_face_eta) {
-                m_face_eta = repo.declare_face_normal_field(
-                    {base + "_eta_xf", base + "_eta_yf", base + "_eta_zf"}, 1,
-                    0, 1);
-            }
-            if (output_face_stress) {
-                m_face_stress = repo.declare_face_normal_field(
-                    {base + "_stress_xf", base + "_stress_yf",
-                     base + "_stress_zf"},
-                    m_pdefields.field.num_comp(), 0, 1);
-            }
-            for (auto* fld : m_face_eta) {
-                fld->setVal(0.0_rt);
-            }
-            for (auto* fld : m_face_stress) {
-                fld->setVal(0.0_rt);
-            }
-        } else if (output_face_eta || output_face_stress) {
-            amrex::Print() << "WARNING: " << m_pdefields.field.name() << "_"
-                           << prefix
-                           << ".output_face_viscosity/output_face_stress are "
-                              "only supported by the tensor operator; ignored"
+        auto& repo = m_pdefields.repo;
+        const auto& base = m_pdefields.field.name();
+        if (output_face_eta && allow_terrain_mask) {
+            m_face_eta = repo.declare_face_normal_field(
+                {base + "_eta_xf", base + "_eta_yf", base + "_eta_zf"}, 1, 0,
+                1);
+        } else if (output_face_eta) {
+            amrex::Print() << "WARNING: " << pp_name
+                           << ".output_face_viscosity is only supported for "
+                              "velocity and temperature; ignored"
                            << std::endl;
+        }
+        if (output_face_stress && is_tensor_op) {
+            m_face_stress = repo.declare_face_normal_field(
+                {base + "_stress_xf", base + "_stress_yf",
+                 base + "_stress_zf"},
+                m_pdefields.field.num_comp(), 0, 1);
+        } else if (output_face_stress) {
+            amrex::Print() << "WARNING: " << pp_name
+                           << ".output_face_stress is only supported by the "
+                              "tensor operator; ignored"
+                           << std::endl;
+        }
+        for (auto* fld : m_face_eta) {
+            fld->setVal(0.0_rt);
+        }
+        for (auto* fld : m_face_stress) {
+            fld->setVal(0.0_rt);
         }
     }
     // <<< VISC-MASK DIAGNOSTICS (end)

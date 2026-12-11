@@ -15,6 +15,8 @@
 #include "AMReX_MultiFabUtil.H"
 #include "AMReX_REAL.H"
 
+#include <type_traits>
+
 using namespace amrex::literals;
 
 namespace kynema_sgf::pde {
@@ -36,7 +38,8 @@ public:
         PDEFields& fields,
         bool has_overset,
         bool mesh_mapping,
-        const std::string& prefix = "diffusion");
+        const std::string& prefix = "diffusion",
+        bool allow_terrain_mask = std::is_same_v<LinOp, amrex::MLTensorOp>);
 
     virtual ~DiffSolverIface() = default;
 
@@ -93,16 +96,33 @@ public:
         std::enable_if_t<std::is_same_v<L, amrex::MLABecLaplacian>>* /*unused*/
         = nullptr)
     {
-        const int nlevels = m_pdefields.repo.num_active_levels();
+        const auto& repo = m_pdefields.repo;
+        const int nlevels = repo.num_active_levels();
         const auto& viscosity = m_pdefields.mueff;
-        const auto& geom = m_pdefields.repo.mesh().Geom();
+        const auto& geom = repo.mesh().Geom();
+        // m_mask_terrain_faces is only true for PDEs that allow masking
+        const bool do_mask =
+            m_mask_terrain_faces && repo.int_field_exists("terrain_blank");
 
         for (int lev = 0; lev < nlevels; ++lev) {
             auto b = diffusion::average_velocity_eta_to_faces(
                 geom[lev], viscosity(lev));
             if (m_mesh_mapping) {
-                diffusion::viscosity_to_uniform_space(b, m_pdefields.repo, lev);
+                diffusion::viscosity_to_uniform_space(b, repo, lev);
             }
+            if (do_mask) {
+                diffusion::mask_eta_on_faces(
+                    geom[lev], b, repo.get_int_field("terrain_blank")(lev),
+                    m_masked_face_eta);
+            }
+            // >>> VISC-MASK DIAGNOSTICS (begin)
+            if (!m_face_eta.empty()) {
+                for (int idim = 0; idim < AMREX_SPACEDIM; ++idim) {
+                    amrex::MultiFab::Copy(
+                        (*m_face_eta[idim])(lev), b[idim], 0, 0, 1, 0);
+                }
+            }
+            // <<< VISC-MASK DIAGNOSTICS (end)
             linop.setBCoeffs(lev, amrex::GetArrOfConstPtrs(b));
         }
     }
@@ -154,7 +174,11 @@ struct DiffusionOp<
     DiffusionOp(
         PDEFields& fields, const bool has_overset, const bool mesh_mapping)
         : DiffSolverIface<typename PDE::MLDiffOp>(
-              fields, has_overset, mesh_mapping)
+              fields,
+              has_overset,
+              mesh_mapping,
+              "diffusion",
+              PDE::allow_terrain_face_mask)
     {
         this->m_solver->setDomainBC(
             diffusion::get_diffuse_scalar_bc(

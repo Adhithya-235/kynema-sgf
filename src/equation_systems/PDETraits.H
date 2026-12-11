@@ -52,6 +52,9 @@ struct ScalarTransport
 
     // Does this scalar need an NPH state
     // static constexpr bool need_nph_state = true;
+
+    // Can <field>_diffusion.mask_terrain_faces modify the face diffusivity
+    static constexpr bool allow_terrain_face_mask = false;
 };
 
 } // namespace kynema_sgf::pde
