@@ -1,3 +1,4 @@
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <fstream>
@@ -564,6 +565,134 @@ TEST(TSSDrag, guards)
         1.0_rt, 0.0_rt, 1.0_rt, 0.0_rt, 0.0_rt, 1.0_rt, p);
     EXPECT_EQ(no_flux.flag, TSSDragResult::small_flux);
     EXPECT_EQ(no_flux.cd, 0.0_rt);
+}
+
+// Default (nonlinear) tss_stress_coefficients is tss_drag_coefficient in the
+// affine form A = C_D, B = 0
+TEST(TSSDrag, nonlinear_affine_form)
+{
+    TSSDragParams p;
+    p.z0 = 0.01_rt;
+    const auto ref = kynema_sgf::pde::icns::tss_drag_coefficient(
+        3.0_rt, 1.2_rt, 3.4_rt, 10.5_rt, 4.1_rt, 0.5_rt, p);
+    const auto res = kynema_sgf::pde::icns::tss_stress_coefficients(
+        3.0_rt, 1.2_rt, 3.4_rt, 10.5_rt, 4.1_rt, 40.0_rt, 0.5_rt, p);
+    EXPECT_EQ(res.flag, TSSDragResult::ok);
+    EXPECT_EQ(res.ustar, ref.ustar);
+    EXPECT_EQ(res.cd, ref.cd);
+    EXPECT_EQ(res.a, ref.cd);
+    EXPECT_EQ(res.bx, 0.0_rt);
+    EXPECT_EQ(res.by, 0.0_rt);
+}
+
+namespace {
+//! y-means of a group of terrain-frame (u~, v~) samples: ut, vt, q, qut, qvt,
+//! q4
+std::array<amrex::Real, 6>
+group_means(const amrex::Vector<std::array<amrex::Real, 2>>& uv)
+{
+    std::array<amrex::Real, 6> m{};
+    for (const auto& s : uv) {
+        const amrex::Real q = std::sqrt((s[0] * s[0]) + (s[1] * s[1]));
+        m[0] += s[0];
+        m[1] += s[1];
+        m[2] += q;
+        m[3] += q * s[0];
+        m[4] += q * s[1];
+        m[5] += (q * q) * (q * q);
+    }
+    for (auto& v : m) {
+        v /= static_cast<amrex::Real>(uv.size());
+    }
+    return m;
+}
+} // namespace
+
+// Wei-Brasseur: A q u~ + B equals ShearStressWeiBrasseur filled from the same
+// means for every member, u* and C_D equal the nonlinear ones, and the group
+// mean stress is C_D <F_h> (as for the nonlinear model)
+TEST(TSSDrag, matches_weibrasseur_wall_model)
+{
+    TSSDragParams p;
+    p.kappa = 0.4_rt;
+    p.z0 = 0.01_rt;
+    p.model = kynema_sgf::pde::icns::TSSShearModel::weibrasseur;
+    p.wb_beta = 0.7_rt;
+    const amrex::Real zeff = 0.5_rt;
+    const amrex::Vector<std::array<amrex::Real, 2>> uv{
+        {{2.5_rt, 1.0_rt}},
+        {{3.5_rt, 1.4_rt}},
+        {{-0.3_rt, 0.2_rt}},
+        {{4.1_rt, -0.6_rt}}};
+    const auto m = group_means(uv);
+
+    const auto res = kynema_sgf::pde::icns::tss_stress_coefficients(
+        m[0], m[1], m[2], m[3], m[4], m[5], zeff, p);
+    EXPECT_EQ(res.flag, TSSDragResult::ok);
+    EXPECT_GT(res.a, 0.0_rt);
+
+    const auto nl = kynema_sgf::pde::icns::tss_drag_coefficient(
+        m[0], m[1], m[2], m[3], m[4], zeff, p);
+    EXPECT_EQ(res.ustar, nl.ustar);
+    EXPECT_EQ(res.cd, nl.cd);
+
+    auto mo = wall_function_modata(m[0], m[1], m[2], m[3], m[4], zeff, p);
+    mo.FhFh_mean = m[5];
+    const kynema_sgf::ShearStressWeiBrasseur tau(mo, p.wb_beta);
+    amrex::Real tx_mean = 0.0_rt;
+    amrex::Real ty_mean = 0.0_rt;
+    for (const auto& s : uv) {
+        const amrex::Real q = std::sqrt((s[0] * s[0]) + (s[1] * s[1]));
+        const amrex::Real tx = tau.calc_vel_x(s[0], s[1], q);
+        const amrex::Real ty = tau.calc_vel_y(s[0], s[1], q);
+        const amrex::Real ax = (res.a * q * s[0]) + res.bx;
+        const amrex::Real ay = (res.a * q * s[1]) + res.by;
+        EXPECT_NEAR(ax, tx, 1.0e-12_rt * (1.0_rt + std::abs(tx)));
+        EXPECT_NEAR(ay, ty, 1.0e-12_rt * (1.0_rt + std::abs(ty)));
+        tx_mean += ax / static_cast<amrex::Real>(uv.size());
+        ty_mean += ay / static_cast<amrex::Real>(uv.size());
+    }
+    EXPECT_NEAR(tx_mean, res.cd * m[3], 1.0e-12_rt);
+    EXPECT_NEAR(ty_mean, res.cd * m[4], 1.0e-12_rt);
+}
+
+// Wei-Brasseur guards: no fluctuation (identical members) or beta = 0 give
+// A = 0, B = u*^2 M; the speed and flux guards return zeros
+TEST(TSSDrag, weibrasseur_guards)
+{
+    TSSDragParams p;
+    p.z0 = 0.01_rt;
+    p.model = kynema_sgf::pde::icns::TSSShearModel::weibrasseur;
+
+    const auto m = group_means({{{3.0_rt, 4.0_rt}}, {{3.0_rt, 4.0_rt}}});
+    const auto uniform = kynema_sgf::pde::icns::tss_stress_coefficients(
+        m[0], m[1], m[2], m[3], m[4], m[5], 0.5_rt, p);
+    EXPECT_EQ(uniform.flag, TSSDragResult::no_fluctuation);
+    EXPECT_EQ(uniform.a, 0.0_rt);
+    const amrex::Real us2 = uniform.ustar * uniform.ustar;
+    EXPECT_NEAR(uniform.bx, us2 * 0.6_rt, 1.0e-13_rt);
+    EXPECT_NEAR(uniform.by, us2 * 0.8_rt, 1.0e-13_rt);
+
+    p.wb_beta = 0.0_rt;
+    const auto m2 = group_means({{{2.0_rt, 1.0_rt}}, {{4.0_rt, -1.0_rt}}});
+    const auto no_beta = kynema_sgf::pde::icns::tss_stress_coefficients(
+        m2[0], m2[1], m2[2], m2[3], m2[4], m2[5], 0.5_rt, p);
+    EXPECT_EQ(no_beta.flag, TSSDragResult::ok);
+    EXPECT_EQ(no_beta.a, 0.0_rt);
+    EXPECT_NEAR(no_beta.bx, no_beta.cd * m2[3], 1.0e-13_rt);
+    EXPECT_NEAR(no_beta.by, no_beta.cd * m2[4], 1.0e-13_rt);
+
+    const auto still = kynema_sgf::pde::icns::tss_stress_coefficients(
+        0.0_rt, 0.0_rt, 0.0_rt, 0.0_rt, 0.0_rt, 0.0_rt, 1.0_rt, p);
+    EXPECT_EQ(still.flag, TSSDragResult::small_speed);
+    EXPECT_EQ(still.a, 0.0_rt);
+    EXPECT_EQ(still.bx, 0.0_rt);
+    EXPECT_EQ(still.by, 0.0_rt);
+    const auto no_flux = kynema_sgf::pde::icns::tss_stress_coefficients(
+        1.0_rt, 0.0_rt, 1.0_rt, 0.0_rt, 0.0_rt, 1.0_rt, 1.0_rt, p);
+    EXPECT_EQ(no_flux.flag, TSSDragResult::small_flux);
+    EXPECT_EQ(no_flux.a, 0.0_rt);
+    EXPECT_EQ(no_flux.bx, 0.0_rt);
 }
 
 // ---------------------------------------------------------------------------
@@ -1167,6 +1296,112 @@ TEST_F(TerrainTSSTest, drag_flat_matches_nonlinear)
         EXPECT_NEAR(
             g.drag.cd, tau.utau2 / tau.S_mag, 1.0e-12_rt * g.drag.cd);
     }
+}
+
+// Wei-Brasseur on flat terrain with P at the first fluid cell centre: the
+// source in every first-row cell is -(A q u~ + Bx, A q v~ + By, 0) / dz with
+// (A, B) of the group means (incl. <q^4>), and its y-mean equals the
+// nonlinear model's -C_D <q U~_H> / dz
+TEST_F(TerrainTSSTest, source_flat_weibrasseur)
+{
+    m_z1 = 0.5_rt;
+    setup_terrain(
+        "terrain_tss_flat_wb.amrwind", amrex::Vector<amrex::Real>(nx, 5.0_rt));
+    {
+        amrex::ParmParse pp("TerrainTSSForcing");
+        pp.add("shear_stress_type", std::string("WeiBrasseur"));
+        amrex::ParmParse pp_abl("ABL");
+        pp_abl.add("wb_beta", 0.6_rt);
+    }
+    set_velocity();
+    auto src = make_src();
+
+    kynema_sgf::pde::icns::TerrainTSSForcing tss(sim());
+    const auto& p = tss.drag_params();
+    ASSERT_EQ(p.model, kynema_sgf::pde::icns::TSSShearModel::weibrasseur);
+    EXPECT_EQ(p.wb_beta, 0.6_rt);
+    tss(0, kynema_sgf::FieldState::New, src);
+    const auto& data = tss.level_data(0);
+    ASSERT_EQ(static_cast<int>(data.groups.size()), nx);
+
+    // Host (A, Bx, By) per column from the cell-centre velocity
+    constexpr int k1 = 5;
+    const AnalyticVelocity fn;
+    amrex::Vector<amrex::Real> coef(static_cast<std::size_t>(3) * nx);
+    for (const auto& g : data.groups) {
+        EXPECT_EQ(g.k, k1);
+        amrex::Vector<std::array<amrex::Real, 2>> uv(ny);
+        for (int j = 0; j < ny; ++j) {
+            uv[j] = {fn(g.i, j, k1, 0), fn(g.i, j, k1, 1)};
+        }
+        const auto m = group_means(uv);
+        EXPECT_NEAR(g.q4, m[5], 1.0e-12_rt * m[5]);
+        const auto res = kynema_sgf::pde::icns::tss_stress_coefficients(
+            m[0], m[1], m[2], m[3], m[4], m[5], 0.5_rt, p);
+        EXPECT_EQ(g.drag.flag, TSSDragResult::ok);
+        EXPECT_GT(g.drag.a, 0.0_rt);
+        EXPECT_NEAR(g.drag.a, res.a, 1.0e-10_rt * res.a);
+        EXPECT_NEAR(g.drag.cd, res.cd, 1.0e-12_rt * res.cd);
+        coef[3 * g.i] = res.a;
+        coef[(3 * g.i) + 1] = res.bx;
+        coef[(3 * g.i) + 2] = res.by;
+        // y-mean of A q U~_H + B is the nonlinear mean stress C_D <q U~_H>
+        EXPECT_NEAR(
+            (g.drag.a * g.qut) + g.drag.bx, g.drag.cd * g.qut,
+            1.0e-12_rt * (1.0_rt + std::abs(g.drag.cd * g.qut)));
+        EXPECT_NEAR(
+            (g.drag.a * g.qvt) + g.drag.by, g.drag.cd * g.qvt,
+            1.0e-12_rt * (1.0_rt + std::abs(g.drag.cd * g.qvt)));
+        const auto nl = kynema_sgf::pde::icns::tss_drag_coefficient(
+            g.ut, g.vt, g.q, g.qut, g.qvt, g.zeff, p);
+        EXPECT_EQ(g.drag.cd, nl.cd);
+        EXPECT_EQ(g.drag.ustar, nl.ustar);
+    }
+
+    amrex::Gpu::DeviceVector<amrex::Real> coef_d(coef.size());
+    amrex::Gpu::copy(
+        amrex::Gpu::hostToDevice, coef.begin(), coef.end(), coef_d.begin());
+    const amrex::Real* cp = coef_d.data();
+    auto& repo = sim().repo();
+    const auto& tau = repo.get_field(tf::stress)(0).const_arrays();
+    const auto& s = src.const_arrays();
+    const auto counts = amrex::ParReduce(
+        amrex::TypeList<amrex::ReduceOpSum, amrex::ReduceOpSum>{},
+        amrex::TypeList<amrex::Long, amrex::Long>{}, src, amrex::IntVect(0),
+        [=] AMREX_GPU_DEVICE(int nbx, int i, int j, int k)
+            -> amrex::GpuTuple<amrex::Long, amrex::Long> {
+            amrex::Real expected[3] = {0.0_rt, 0.0_rt, 0.0_rt};
+            const bool first = (k == k1);
+            if (first) {
+                const amrex::Real u = fn(i, j, k, 0);
+                const amrex::Real v = fn(i, j, k, 1);
+                const amrex::Real q = std::sqrt((u * u) + (v * v));
+                const amrex::Real* c = &cp[3 * i];
+                // dz = 1
+                expected[0] = -((c[0] * q * u) + c[1]);
+                expected[1] = -((c[0] * q * v) + c[2]);
+            }
+            amrex::Long bad = 0;
+            const auto off = [](amrex::Real a, amrex::Real b) {
+                return static_cast<amrex::Long>(
+                    std::abs(a - b) > 1.0e-10_rt * (1.0_rt + std::abs(b)));
+            };
+            for (int n = 0; n < 3; ++n) {
+                bad += off(s[nbx](i, j, k, n), expected[n]);
+            }
+            if (first) {
+                for (int n = 0; n < 2; ++n) {
+                    bad += off(-tau[nbx](i, j, k, n), expected[n]);
+                }
+            }
+            return {bad, static_cast<amrex::Long>(first)};
+        });
+    amrex::Long bad = amrex::get<0>(counts);
+    amrex::Long nfirst = amrex::get<1>(counts);
+    amrex::ParallelDescriptor::ReduceLongSum(bad);
+    amrex::ParallelDescriptor::ReduceLongSum(nfirst);
+    EXPECT_EQ(bad, 0);
+    EXPECT_EQ(nfirst, static_cast<amrex::Long>(nx) * ny);
 }
 
 // T4: on the ridge, the y-mean of the terrain-frame stress has magnitude

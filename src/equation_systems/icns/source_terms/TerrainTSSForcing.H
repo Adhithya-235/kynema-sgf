@@ -15,6 +15,9 @@ using namespace amrex::literals;
 
 namespace kynema_sgf::pde::icns {
 
+//! Wall-stress model of the TSS forcing, TerrainTSSForcing.shear_stress_type
+enum class TSSShearModel { nonlinear, weibrasseur };
+
 //! Surface-layer constants for the drag coefficient (§5)
 struct TSSDragParams
 {
@@ -23,9 +26,19 @@ struct TSSDragParams
     amrex::Real gamma_m{5.0_rt};
     //! Roughness length, ABL.surface_roughness_z0
     amrex::Real z0{0.1_rt};
+    TSSShearModel model{TSSShearModel::nonlinear};
+    //! Wei-Brasseur fluctuation weight, ABL.wb_beta
+    amrex::Real wb_beta{1.0_rt};
 };
 
-//! u* and C_D of one (i, k) group (§7 B5e)
+/** u*, C_D and stress coefficients of one (i, k) group (§7 B5e)
+ *
+ *  The terrain-frame stress of a member cell is
+ *  tau~ = A (q u~, q v~) + (Bx, By). Nonlinear: A = C_D, B = 0.
+ *  Wei-Brasseur: A = u*^2 beta / rms(F_h'),
+ *  B = u*^2 (M - beta <F_h> / rms(F_h')). In both, C_D = u*^2 / |<F_h>| and
+ *  the y-mean of tau~ is C_D <F_h>.
+ */
 struct TSSDragResult
 {
     static constexpr int ok = 0;
@@ -33,9 +46,15 @@ struct TSSDragResult
     static constexpr int small_speed = 1;
     //! D = |<q U~_H>| <= EPS: C_D = 0
     static constexpr int small_flux = 2;
+    //! Wei-Brasseur only: rms(F_h') below the floor, so A = 0 and
+    //! tau~ = u*^2 M (the source is still applied)
+    static constexpr int no_fluctuation = 3;
 
     amrex::Real ustar{0.0_rt};
     amrex::Real cd{0.0_rt};
+    amrex::Real a{0.0_rt};
+    amrex::Real bx{0.0_rt};
+    amrex::Real by{0.0_rt};
     int flag{ok};
 };
 
@@ -43,8 +62,8 @@ struct TSSDragResult
  *
  *  Fills MOData as ABLWallFunction::update_umean does for the nonlinear
  *  model (u* from |<U~_H>|, neutral), and takes C_D = utau^2 / S_mag from
- *  ShearStressNonlinear, so that its stress utau^2 q u~ / S_mag = C_D q u~.
- *  Aborts if zeff <= z0.
+ *  ShearStressNonlinear, so that its stress utau^2 q u~ / S_mag = C_D q u~
+ *  (A = C_D, B = 0). params.model is ignored. Aborts if zeff <= z0.
  */
 TSSDragResult tss_drag_coefficient(
     amrex::Real ut_mean,
@@ -52,6 +71,22 @@ TSSDragResult tss_drag_coefficient(
     amrex::Real q_mean,
     amrex::Real qut_mean,
     amrex::Real qvt_mean,
+    amrex::Real zeff_mean,
+    const TSSDragParams& params);
+
+/** §7 B5e for params.model
+ *
+ *  Nonlinear: the result of tss_drag_coefficient. Wei-Brasseur: the same u*
+ *  and C_D, with A and B from ShearStressWeiBrasseur filled from the same
+ *  means and <|F_h|^2> = q4_mean (the y-mean of q^4).
+ */
+TSSDragResult tss_stress_coefficients(
+    amrex::Real ut_mean,
+    amrex::Real vt_mean,
+    amrex::Real q_mean,
+    amrex::Real qut_mean,
+    amrex::Real qvt_mean,
+    amrex::Real q4_mean,
     amrex::Real zeff_mean,
     const TSSDragParams& params);
 
@@ -65,6 +100,8 @@ struct TSSGroup
     amrex::Real q{0.0_rt};
     amrex::Real qut{0.0_rt};
     amrex::Real qvt{0.0_rt};
+    //! y-mean of q^4 = |F_h|^2
+    amrex::Real q4{0.0_rt};
     amrex::Real zeff{0.0_rt};
     TSSDragResult drag;
     //! y-mean of S.U (source times cell-centre velocity of the state used,
@@ -87,6 +124,8 @@ struct TSSLevelData
     amrex::Vector<TSSGroup> groups;
     //! C_D per (i, k), index (i - ilo) * nk + (k - k_lo) (B5f, device)
     amrex::Gpu::DeviceVector<amrex::Real> cd;
+    //! (A, Bx, By) per (i, k), at 3 * ((i - ilo) * nk + (k - k_lo)) (device)
+    amrex::Gpu::DeviceVector<amrex::Real> coef;
 };
 
 /** Total-shear-stress forcing on x-z tilted terrain (CBS-IBM Stages A, B)
@@ -95,9 +134,11 @@ struct TSSLevelData
  *
  *  Per evaluation and level, computes for every terrain-fluid cell the
  *  geometry (A2-A7), the velocity at the reference point (B1, B2), its
- *  terrain-frame components (B3, B4) and the drag coefficient of its (i, k)
- *  group from the y-means (B5), and adds the wall-stress source (B6-B8) to
- *  src_term. The sign of B8 is the constant tss_source_sign in the .cpp.
+ *  terrain-frame components (B3, B4) and the stress coefficients of its
+ *  (i, k) group from the y-means (B5), and adds the wall-stress source
+ *  (B6-B8) to src_term. The wall model is the nonlinear one (default) or
+ *  Wei-Brasseur (shear_stress_type = weibrasseur, beta from ABL.wb_beta).
+ *  The sign of B8 is the constant tss_source_sign in the .cpp.
  *  Levels with no box in the terrain height band are skipped. Requires
  *  TerrainMirrorForcing (S7). With output_diagnostics = true the results are
  *  written to the terrain_tss_* fields (declared by TerrainDrag); with
