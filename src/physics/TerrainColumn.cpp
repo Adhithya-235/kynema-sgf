@@ -150,6 +150,124 @@ void check_terrain_ibm_configuration(const std::string& caller)
     }
 }
 
+bool temperature_source_term_requested(const std::string& name)
+{
+    amrex::ParmParse pp("Temperature");
+    amrex::Vector<std::string> names;
+    pp.queryarr("source_terms", names);
+    return std::find(names.begin(), names.end(), name) != names.end();
+}
+
+TerrainTSFConfig terrain_tsf_configuration(
+    const amrex::Vector<std::string>& icns_source_terms,
+    const amrex::Vector<std::string>& temperature_source_terms,
+    const bool temp_mask,
+    const bool timetable)
+{
+    const auto listed = [](const amrex::Vector<std::string>& names,
+                           const std::string& name) {
+        return std::find(names.begin(), names.end(), name) != names.end();
+    };
+    const bool tsf = listed(temperature_source_terms, "TerrainTSFForcing");
+    const bool solid =
+        listed(temperature_source_terms, "TerrainSolidTempForcing");
+    if (!tsf && !solid) {
+        return TerrainTSFConfig::ok;
+    }
+    if (!solid) {
+        return TerrainTSFConfig::tsf_without_solid;
+    }
+    if (!tsf) {
+        return TerrainTSFConfig::solid_without_tsf;
+    }
+    if (listed(temperature_source_terms, "DragTempForcing")) {
+        return TerrainTSFConfig::drag_temp_with_tsf;
+    }
+    if (!listed(icns_source_terms, "TerrainTSSForcing")) {
+        return TerrainTSFConfig::tsf_without_tss;
+    }
+    if (!listed(icns_source_terms, "TerrainMirrorForcing")) {
+        return TerrainTSFConfig::tsf_without_mirror;
+    }
+    if (!temp_mask) {
+        return TerrainTSFConfig::tsf_without_temp_mask;
+    }
+    if (timetable) {
+        return TerrainTSFConfig::tsf_with_timetable;
+    }
+    return TerrainTSFConfig::ok;
+}
+
+void check_terrain_tsf_configuration(const std::string& caller)
+{
+    amrex::Vector<std::string> icns_names;
+    amrex::Vector<std::string> temp_names;
+    {
+        amrex::ParmParse pp("ICNS");
+        pp.queryarr("source_terms", icns_names);
+    }
+    {
+        amrex::ParmParse pp("Temperature");
+        pp.queryarr("source_terms", temp_names);
+    }
+    bool temp_mask = false;
+    {
+        amrex::ParmParse pp("temperature_diffusion");
+        pp.query("mask_terrain_faces", temp_mask);
+    }
+    bool timetable = false;
+    {
+        amrex::ParmParse pp("ABL");
+        timetable = !pp.contains("surface_temp_flux") &&
+                    pp.contains("surface_temp_timetable");
+    }
+    const std::string where = caller + " (S8): ";
+    switch (
+        terrain_tsf_configuration(icns_names, temp_names, temp_mask, timetable)) {
+    case TerrainTSFConfig::tsf_without_solid:
+        amrex::Abort(
+            where +
+            "TerrainTSFForcing requires TerrainSolidTempForcing in "
+            "Temperature.source_terms");
+        break;
+    case TerrainTSFConfig::solid_without_tsf:
+        amrex::Abort(
+            where +
+            "TerrainSolidTempForcing requires TerrainTSFForcing in "
+            "Temperature.source_terms");
+        break;
+    case TerrainTSFConfig::drag_temp_with_tsf:
+        amrex::Abort(
+            where +
+            "DragTempForcing must not be listed in Temperature.source_terms "
+            "together with TerrainTSFForcing and TerrainSolidTempForcing");
+        break;
+    case TerrainTSFConfig::tsf_without_tss:
+        amrex::Abort(
+            where + "TerrainTSFForcing requires TerrainTSSForcing in "
+                    "ICNS.source_terms");
+        break;
+    case TerrainTSFConfig::tsf_without_mirror:
+        amrex::Abort(
+            where + "TerrainTSFForcing requires TerrainMirrorForcing in "
+                    "ICNS.source_terms");
+        break;
+    case TerrainTSFConfig::tsf_without_temp_mask:
+        amrex::Abort(
+            where + "terrain-face diffusivity masking is required; set "
+                    "temperature_diffusion.mask_terrain_faces = true");
+        break;
+    case TerrainTSFConfig::tsf_with_timetable:
+        amrex::Abort(
+            where + "ABL.surface_temp_timetable is not supported by "
+                    "TerrainTSFForcing; use ABL.surface_temp_flux or "
+                    "ABL.surface_temp_rate");
+        break;
+    case TerrainTSFConfig::ok:
+        break;
+    }
+}
+
 void check_terrain_column(
     const FieldRepo& repo,
     const TerrainDrag& terrain,

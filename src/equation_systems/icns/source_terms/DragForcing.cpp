@@ -168,7 +168,7 @@ DragForcing::DragForcing(const CFDSim& sim)
         }
     }
     if (phy_mgr.contains("OceanWaves") && !sim.repo().field_exists("vof")) {
-        const auto terrain_phys =
+        const auto& terrain_phys =
             m_sim.physics_manager().get<kynema_sgf::terraindrag::TerrainDrag>();
         const auto target_vel_name = terrain_phys.wave_velocity_field_name();
         m_target_vel = &sim.repo().get_field(target_vel_name);

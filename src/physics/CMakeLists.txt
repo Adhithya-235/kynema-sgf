@@ -19,6 +19,7 @@ target_sources(${kynema_sgf_lib_name}
   TerrainDrag.cpp
   TerrainColumn.cpp
   TerrainTSSGeometry.cpp
+  TerrainSurfaceLayer.cpp
   ActuatorSourceTagging.cpp
   Intermittency.cpp
   ForestDrag.cpp

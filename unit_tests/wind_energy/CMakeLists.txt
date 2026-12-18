@@ -12,6 +12,7 @@ target_sources(${kynema_sgf_unit_test_exe_name} PRIVATE
   test_abl_terrain.cpp
   test_terrain_mirror_forcing.cpp
   test_terrain_tss_forcing.cpp
+  test_terrain_tsf_forcing.cpp
   test_abl_forest.cpp
   )
 

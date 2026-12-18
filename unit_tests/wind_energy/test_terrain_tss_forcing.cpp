@@ -1404,6 +1404,93 @@ TEST_F(TerrainTSSTest, source_flat_weibrasseur)
     EXPECT_EQ(nfirst, static_cast<amrex::Long>(nx) * ny);
 }
 
+// statistics = plane: on flat terrain every group gets the coefficients of
+// ShearStressWeiBrasseur filled from the x-y plane means (the ABL wall
+// function's MOData) and the first-cell velocity is used even with
+// z~_1 > delta, so A q u + B is its calc_vel_x/y with the cell-centre
+// velocity in every cell, as in ABLVelWallFunc, at any wall-function height
+TEST_F(TerrainTSSTest, plane_statistics_flat_weibrasseur)
+{
+    m_z1 = 1.5_rt;
+    constexpr amrex::Real h0 = 5.0_rt;
+    setup_terrain(
+        "terrain_tss_flat_plane.amrwind", amrex::Vector<amrex::Real>(nx, h0));
+    {
+        amrex::ParmParse pp("TerrainTSSForcing");
+        pp.add("shear_stress_type", std::string("weibrasseur"));
+        pp.add("statistics", std::string("plane"));
+        amrex::ParmParse pp_abl("ABL");
+        pp_abl.add("wb_beta", -0.35_rt);
+    }
+    set_velocity();
+
+    // Plane means of the first fluid row, as ABLWallFunction::update_umean
+    constexpr int k1 = 5;
+    const AnalyticVelocity fn;
+    amrex::Vector<std::array<amrex::Real, 2>> uv;
+    for (int i = 0; i < nx; ++i) {
+        for (int j = 0; j < ny; ++j) {
+            uv.push_back({fn(i, j, k1, 0), fn(i, j, k1, 1)});
+        }
+    }
+    const auto m = group_means(uv);
+
+    kynema_sgf::terraindrag::TSSComputeOptions opt;
+    opt.z1 = m_z1;
+    opt.drag = kynema_sgf::terraindrag::read_tss_drag_params("test", false);
+    ASSERT_TRUE(opt.drag.plane_stats);
+    auto mo = wall_function_modata(m[0], m[1], m[2], m[3], m[4], 0.5_rt, opt.drag);
+    mo.FhFh_mean = m[5];
+    mo.update_fluxes();
+    opt.plane_mo = &mo;
+    opt.plane_wall_pos = h0;
+
+    auto& layer = terrain().surface_layer();
+    kynema_sgf::terraindrag::TSSPartTimer timer(false);
+    kynema_sgf::terraindrag::TSSLevelData data;
+    layer.compute(0, kynema_sgf::FieldState::New, opt, data, timer);
+    ASSERT_TRUE(data.plane);
+    ASSERT_EQ(static_cast<int>(data.groups.size()), nx);
+
+    const kynema_sgf::ShearStressWeiBrasseur tau(mo, -0.35_rt);
+    for (const auto& g : data.groups) {
+        EXPECT_EQ(g.k, k1);
+        EXPECT_EQ(g.drag.flag, TSSDragResult::ok);
+        EXPECT_EQ(g.drag.ustar, mo.utau);
+        amrex::Real qu_mean = 0.0_rt;
+        for (int j = 0; j < ny; ++j) {
+            const amrex::Real u = fn(g.i, j, k1, 0);
+            const amrex::Real v = fn(g.i, j, k1, 1);
+            const amrex::Real q = std::sqrt((u * u) + (v * v));
+            qu_mean += q * u / ny;
+            const amrex::Real tx = tau.calc_vel_x(u, v, q);
+            const amrex::Real ty = tau.calc_vel_y(u, v, q);
+            EXPECT_NEAR(
+                (g.drag.a * q * u) + g.drag.bx, tx,
+                1.0e-12_rt * (1.0_rt + std::abs(tx)));
+            EXPECT_NEAR(
+                (g.drag.a * q * v) + g.drag.by, ty,
+                1.0e-12_rt * (1.0_rt + std::abs(ty)));
+        }
+        // First-cell velocity, not the sample at z~_1 above the terrain
+        EXPECT_NEAR(g.qut, qu_mean, 1.0e-12_rt * (1.0_rt + std::abs(qu_mean)));
+        EXPECT_NEAR(g.zeff, 0.5_rt, 1.0e-12_rt);
+    }
+    // The y-line coefficients differ (the means vary with x)
+    const auto& g0 = data.groups.front();
+    const auto yline = kynema_sgf::pde::icns::tss_stress_coefficients(
+        g0.ut, g0.vt, g0.q, g0.qut, g0.qvt, g0.q4, g0.zeff, opt.drag);
+    EXPECT_GT(std::abs(yline.bx - g0.drag.bx), 1.0e-6_rt);
+
+    // The plane MOData is used whatever its height (as on a coarser level)
+    mo.zref = 1.5_rt;
+    mo.update_fluxes();
+    kynema_sgf::terraindrag::TSSLevelData data2;
+    layer.compute(0, kynema_sgf::FieldState::New, opt, data2, timer);
+    ASSERT_TRUE(data2.plane);
+    EXPECT_EQ(data2.groups.front().drag.ustar, mo.utau);
+}
+
 // T4: on the ridge, the y-mean of the terrain-frame stress has magnitude
 // u*^2 in every group with D > EPS (from the output fields)
 TEST_F(TerrainTSSTest, spanwise_mean_stress)

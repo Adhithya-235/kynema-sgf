@@ -1,5 +1,6 @@
 #include "src/physics/TerrainDrag.H"
 #include "src/physics/TerrainColumn.H"
+#include "src/physics/TerrainSurfaceLayer.H"
 #include "src/physics/TerrainTSSGeometry.H"
 #include "src/CFDSim.H"
 #include "AMReX_iMultiFab.H"
@@ -100,6 +101,14 @@ TerrainDrag::TerrainDrag(CFDSim& sim)
         if (m_tss_diagnostics) {
             declare_tss_fields(m_sim);
         }
+        m_surface_layer = std::make_unique<TerrainSurfaceLayer>(sim, *this);
+    }
+    if (temperature_source_term_requested("TerrainTSFForcing")) {
+        amrex::ParmParse pp_tsf("TerrainTSFForcing");
+        pp_tsf.query("output_diagnostics", m_tsf_diagnostics);
+        if (m_tsf_diagnostics) {
+            declare_tsf_fields(m_sim);
+        }
     }
     if (mirror_requested) {
         bool output_flags = false;
@@ -126,6 +135,18 @@ TerrainDrag::TerrainDrag(CFDSim& sim)
 std::string TerrainDrag::post_processing_directory() const
 {
     return m_sim.io_manager().post_processing_directory();
+}
+
+TerrainDrag::~TerrainDrag() = default;
+
+TerrainSurfaceLayer& TerrainDrag::surface_layer() const
+{
+    if (!m_surface_layer) {
+        amrex::Abort(
+            "TerrainDrag::surface_layer: TerrainTSSForcing must be listed in "
+            "ICNS.source_terms");
+    }
+    return *m_surface_layer;
 }
 
 void TerrainDrag::initialize_fields(int level, const amrex::Geometry& geom)
@@ -283,6 +304,9 @@ void TerrainDrag::initialize_fields(int level, const amrex::Geometry& geom)
                 *this, geom, level, m_tss_sampling_distance, m_repo);
         }
     }
+    if (m_tsf_diagnostics) {
+        zero_tsf_fields(m_repo, level);
+    }
 
     // Lateral East
     const amrex::Real horizontal_tau = m_horizontal_tau;
@@ -413,6 +437,9 @@ void TerrainDrag::pre_advance_work()
 
 void TerrainDrag::post_regrid_actions()
 {
+    if (m_surface_layer) {
+        m_surface_layer->invalidate();
+    }
     if (m_terrain_is_waves) {
         convert_waves_to_terrain_fields();
     } else {

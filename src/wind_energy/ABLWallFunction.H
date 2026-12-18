@@ -33,6 +33,9 @@ public:
     //! instance
     [[nodiscard]] amrex::Real utau() const { return m_mo.utau; }
 
+    //! ABL.wall_position (default: domain low end in the normal direction)
+    [[nodiscard]] amrex::Real wall_position() const { return m_wall_pos; }
+
     //! Initialize the log-law height based on user inputs
     void init_log_law_height(int max_level);
 

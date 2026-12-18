@@ -156,6 +156,43 @@ terrain_ibm_configuration(const amrex::Vector<std::string>& source_terms);
 //! Abort, naming the caller and S7, if ICNS.source_terms violates S7
 void check_terrain_ibm_configuration(const std::string& caller);
 
+//! True if name is listed in Temperature.source_terms
+bool temperature_source_term_requested(const std::string& name);
+
+//! S8 temperature source-term configuration rules (Phase 9, D7)
+enum class TerrainTSFConfig {
+    ok,
+    //! TerrainTSFForcing listed without TerrainSolidTempForcing
+    tsf_without_solid,
+    //! TerrainSolidTempForcing listed without TerrainTSFForcing
+    solid_without_tsf,
+    //! DragTempForcing listed with TerrainTSFForcing/TerrainSolidTempForcing
+    drag_temp_with_tsf,
+    //! TerrainTSFForcing listed without TerrainTSSForcing in ICNS
+    tsf_without_tss,
+    //! TerrainTSFForcing listed without TerrainMirrorForcing in ICNS
+    tsf_without_mirror,
+    //! temperature_diffusion.mask_terrain_faces is not true (Q38)
+    tsf_without_temp_mask,
+    //! ABL.surface_temp_timetable selects the surface condition (Q36)
+    tsf_with_timetable
+};
+
+/** First S8 rule violated (checked in the order of TerrainTSFConfig)
+ *
+ *  temp_mask: temperature_diffusion.mask_terrain_faces; timetable: the
+ *  surface condition is ABL.surface_temp_timetable (no surface_temp_flux).
+ *  Ok if neither temperature class is listed.
+ */
+TerrainTSFConfig terrain_tsf_configuration(
+    const amrex::Vector<std::string>& icns_source_terms,
+    const amrex::Vector<std::string>& temperature_source_terms,
+    bool temp_mask,
+    bool timetable);
+
+//! Abort, naming the caller and S8, if the inputs violate S8
+void check_terrain_tsf_configuration(const std::string& caller);
+
 } // namespace kynema_sgf::terraindrag
 
 #endif /* TERRAINCOLUMN_H */

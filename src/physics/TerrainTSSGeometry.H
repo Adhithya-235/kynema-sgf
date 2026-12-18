@@ -109,15 +109,18 @@ struct TSSGeometry
     }
 };
 
-/** Step B2: weighted bilinear sample at (i0 + a, j, k0 + b)
+/** Step B2 (and D1): weighted bilinear sample at (i0 + a, j, k0 + b) of the
+ *  NC components scomp .. scomp + NC - 1
  *
  *  Stencil cells that do not exist or are solid (column-array test) are left
  *  out and the remaining weights rescaled. With all four cells fluid this is
  *  the plain bilinear interpolation and W = 1. Returns W; if W = 0, out is
- *  not written (the caller falls back to the cell-centre value).
+ *  not written (the caller falls back to the cell-centre value). The
+ *  stencil, weights and W do not depend on NC, so velocity and temperature
+ *  sampled together use exactly the same cells and weights.
  *  Arr is any type with operator()(i, j, k, n), e.g. amrex::Array4.
  */
-template <typename Arr>
+template <int NC = AMREX_SPACEDIM, typename Arr>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real tss_sample(
     const Arr& v,
     const TerrainColumn& col,
@@ -126,7 +129,8 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real tss_sample(
     const int k0,
     const amrex::Real a,
     const amrex::Real b,
-    amrex::Real* out)
+    amrex::Real* out,
+    const int scomp = 0)
 {
     const amrex::Real w[4] = {
         (1.0_rt - a) * (1.0_rt - b), a * (1.0_rt - b), (1.0_rt - a) * b,
@@ -134,7 +138,7 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real tss_sample(
     const int di[4] = {0, 1, 0, 1};
     const int dk[4] = {0, 0, 1, 1};
 
-    amrex::Real sum[AMREX_SPACEDIM] = {0.0_rt};
+    amrex::Real sum[NC] = {0.0_rt};
     amrex::Real wsum = 0.0_rt;
     int nfluid = 0;
     for (int c = 0; c < 4; ++c) {
@@ -143,19 +147,19 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real tss_sample(
         if (col.exists_x(ii) && col.exists_k(kk) && !col.is_solid(ii, kk)) {
             ++nfluid;
             wsum += w[c];
-            for (int n = 0; n < AMREX_SPACEDIM; ++n) {
-                sum[n] += w[c] * v(ii, j, kk, n);
+            for (int n = 0; n < NC; ++n) {
+                sum[n] += w[c] * v(ii, j, kk, scomp + n);
             }
         }
     }
     if (nfluid == 4) {
-        for (int n = 0; n < AMREX_SPACEDIM; ++n) {
+        for (int n = 0; n < NC; ++n) {
             out[n] = sum[n];
         }
         return 1.0_rt;
     }
     if (wsum > 0.0_rt) {
-        for (int n = 0; n < AMREX_SPACEDIM; ++n) {
+        for (int n = 0; n < NC; ++n) {
             out[n] = sum[n] / wsum;
         }
     }
@@ -232,6 +236,22 @@ inline constexpr const char* source = "terrain_tss_source";
 
 //! Declare and register for output all TSS diagnostic fields
 void declare_tss_fields(CFDSim& sim);
+
+//! Names of the TerrainTSFForcing diagnostic output fields (Phase 9)
+namespace tsf_fields {
+//! theta at P_M (D1)
+inline constexpr const char* theta = "terrain_tsf_theta";
+//! Total surface temperature flux F_tot = -calc_theta (D4)
+inline constexpr const char* flux = "terrain_tsf_flux";
+//! Temperature source S^theta (D5)
+inline constexpr const char* source = "terrain_tsf_source";
+} // namespace tsf_fields
+
+//! Declare and register for output all TSF diagnostic fields
+void declare_tsf_fields(CFDSim& sim);
+
+//! Zero the TSF diagnostic fields on level lev (after a column build)
+void zero_tsf_fields(const FieldRepo& repo, int lev);
 
 //! Fill the static geometry diagnostic fields on level lev
 void fill_tss_geometry(

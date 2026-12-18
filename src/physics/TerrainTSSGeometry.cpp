@@ -214,6 +214,26 @@ void declare_tss_fields(CFDSim& sim)
     }
 }
 
+void declare_tsf_fields(CFDSim& sim)
+{
+    auto& repo = sim.repo();
+    auto& io = sim.io_manager();
+    for (const char* name :
+         {tsf_fields::theta, tsf_fields::flux, tsf_fields::source}) {
+        auto& fld = repo.declare_field(name, 1, 0, 1);
+        fld.setVal(0.0_rt);
+        io.register_output_var(name);
+    }
+}
+
+void zero_tsf_fields(const FieldRepo& repo, const int lev)
+{
+    for (const char* name :
+         {tsf_fields::theta, tsf_fields::flux, tsf_fields::source}) {
+        repo.get_field(name)(lev).setVal(0.0_rt);
+    }
+}
+
 void fill_tss_geometry(
     const TerrainDrag& terrain,
     const amrex::Geometry& geom,

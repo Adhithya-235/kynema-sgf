@@ -1,12 +1,16 @@
 #ifndef TERRAINDRAG_H
 #define TERRAINDRAG_H
 
+#include <memory>
+
 #include "src/core/Physics.H"
 #include "src/core/Field.H"
 #include "src/CFDSim.H"
 #include "AMReX_GpuContainers.H"
 
 namespace kynema_sgf::terraindrag {
+
+class TerrainSurfaceLayer;
 
 /** Terraindrag Flow physics
  *  \ingroup physics
@@ -19,7 +23,7 @@ public:
 
     explicit TerrainDrag(CFDSim& sim);
 
-    ~TerrainDrag() override = default;
+    ~TerrainDrag() override;
 
     void initialize_fields(int level, const amrex::Geometry& geom) override;
 
@@ -60,6 +64,12 @@ public:
     //! written by source terms, which only hold a const CFDSim
     [[nodiscard]] std::string post_processing_directory() const;
 
+    /** Sampling and surface layer shared by TerrainTSSForcing and
+     *  TerrainTSFForcing, with the thermal cache (Q34); aborts unless
+     *  TerrainTSSForcing is listed
+     */
+    [[nodiscard]] TerrainSurfaceLayer& surface_layer() const;
+
 private:
     void check_column_level(int lev) const;
 
@@ -99,6 +109,12 @@ private:
     bool m_tss_requested{false};
     bool m_tss_diagnostics{false};
     amrex::Real m_tss_sampling_distance{0.0_rt};
+
+    //! TerrainTSFForcing.output_diagnostics: terrain_tsf_* fields declared
+    bool m_tsf_diagnostics{false};
+
+    //! Created when TerrainTSSForcing is listed
+    std::unique_ptr<TerrainSurfaceLayer> m_surface_layer;
 
     //! Roughness fields
     amrex::Real m_uniform_z0{0.1_rt};
